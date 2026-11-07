@@ -35,7 +35,7 @@ The result: you can safely run multiple agents against the same codebase in para
 | **Task** | Durable intent record (an ID like `PREFIX-00042`, using the prefix you chose at `orbit init`) with description, acceptance criteria, plan, execution summary, review record, and artifacts | Survives sessions, branches, and time. Every commit carries the task ID. |
 | **Friction** | Captured operational pain with tags and resolution status | Makes self-reported tooling friction first-class so the team can systematically remove it. |
 | **Decision request** | A question Orbit raises when held work needs a human answer (`orbit decision`) | Work waits visibly for you instead of guessing or stalling silently. |
-| **Audit Log** | Append-only, structured events for every tool call, provider I/O, and state transition | Complete, tamper-evident history with agent identity attached. |
+| **Audit Log** | Append-only, structured events for every tool call, provider I/O, and state transition | Queryable history with agent identity attached. |
 | **Worktree + Locks** | Each `run ship` execution gets its own git worktree; file locks are reserved before agents start | Prevents two agents from editing the same files and producing unresolvable merge conflicts. |
 
 ---
@@ -275,7 +275,7 @@ These surfaces exist so that recurring pain becomes visible data instead of Slac
 | Services | `mcp`, `web` |
 | Advanced | `application`, `decision`, `evolution`, `experiment`, `lease`, `resident`, `visual` |
 
-Two commands moved with this layout: `orbit crew ladder` is now `orbit agents ladder`, and `orbit browser-kit {status,install,verify,remove}` is now `orbit config browser-kit {status,install,verify,remove}`. The old paths keep working as hidden aliases for 30 days. `orbit sweep` is hidden from help and keeps working.
+This layout starts with Orbit 0.46.0, which also moves two commands: `orbit crew ladder` is now `orbit agents ladder`, and `orbit browser-kit {status,install,verify,remove}` is now `orbit config browser-kit {status,install,verify,remove}`. The old paths still work for now, as hidden aliases that print a warning. `orbit sweep` is hidden from help and keeps working. On an older release, use the old paths.
 
 Run `orbit <command> --help` for any command's options.
 
@@ -340,7 +340,7 @@ Full reference: `orbit <subcommand> --help` for every command, and the [CLI refe
 
 Once `orbit workspace init --mcp` has been run, your agents have access to the full `orbit.*` tool surface. Just ask in natural language:
 
-> "Use orbit to find all callers of `validate_token` and create a task for adding logging."
+> "Use orbit to find past tasks about token validation and create a task for adding logging."
 
 The `orbit` skill routes the request to the correct `orbit.*` tool.
 
