@@ -19,10 +19,10 @@ Without Orbit, an engineer prompting agents repeatedly ends up with:
 Orbit enforces the good habits by default while making them cheap:
 
 - Every piece of work starts as a **Task**
-- Load-bearing decisions are captured as **ADRs**
+- Decisions that need a human are raised as **decision requests** and answered on the record
 - Every tool call and provider exchange is recorded in a queryable **Audit Log**
 - Parallel agent runs are isolated in git **worktrees** with file-level **locks**
-- A local **Knowledge Graph** lets agents answer "who calls this function?" instead of grepping
+- A local **search index** over tasks and frictions lets agents find past work instead of grepping
 
 The result: you can safely run multiple agents against the same codebase in parallel and still ship clean, auditable code.
 
@@ -32,12 +32,9 @@ The result: you can safely run multiple agents against the same codebase in para
 
 | Concept | What it is | Why it matters |
 |---------|------------|----------------|
-| **Task** | Durable intent record (`ORB-00042`) with description, acceptance criteria, plan, execution summary, review threads, and artifacts | Survives sessions, branches, and time. Every commit carries the task ID. |
-| **ADR** | Architecture Decision Record with `proposed → accepted → superseded` lifecycle | Captures the "why" for load-bearing choices so future agents and humans don't have to reverse-engineer it. |
-| **Design Doc** | Numbered folder under `docs/design/<feature>/` (`1_overview.md`, `2_design.md`, `3_vision.md`, `4_decisions.md`) | Living documentation that is lint-checked for staleness against the code it describes. |
-| **Learning** | Scoped, tagged project knowledge (`orbit.learning.*`) | Push-based knowledge for agents — they don't have to search a wiki; relevant learnings are surfaced automatically. |
+| **Task** | Durable intent record (an ID like `PREFIX-00042`, using the prefix you chose at `orbit init`) with description, acceptance criteria, plan, execution summary, review record, and artifacts | Survives sessions, branches, and time. Every commit carries the task ID. |
 | **Friction** | Captured operational pain with tags and resolution status | Makes self-reported tooling friction first-class so the team can systematically remove it. |
-| **Knowledge Graph** | Parsed symbol-level graph (callers, implementors, refs, history) across Rust/Go/JS/TS/Python | Agents query real code structure instead of text search. |
+| **Decision request** | A question Orbit raises when held work needs a human answer (`orbit decision`) | Work waits visibly for you instead of guessing or stalling silently. |
 | **Audit Log** | Append-only, structured events for every tool call, provider I/O, and state transition | Complete, tamper-evident history with agent identity attached. |
 | **Worktree + Locks** | Each `run ship` execution gets its own git worktree; file locks are reserved before agents start | Prevents two agents from editing the same files and producing unresolvable merge conflicts. |
 
@@ -45,44 +42,33 @@ The result: you can safely run multiple agents against the same codebase in para
 
 ## Installation
 
-### Recommended: Clone + `make install`
+### Recommended: npm
 
-This gives you the full, customizable framework (not just a binary).
+You need macOS or Linux (x64 or arm64; on Windows, use WSL2), Node 18 or newer, and at least one signed-in agent CLI. Install the GitHub CLI (`gh`) and sign in if you want pull requests.
 
 ```bash
-# 1. Clone Orbit (choose a location you control)
-git clone https://github.com/danieljhkim/orbit ~/code/orbit
-cd ~/code/orbit
-
-# 2. Build and install
-make install          # respects $INSTALL_BIN_DIR (default: ~/.cargo/bin)
-
-# 3. Verify
-orbit --version       # should print 0.5.4 or later
+npm install -g @orbit-tools/cli
+orbit init
+orbit --version
 ```
 
-### Alternative: curl installer or Homebrew
+To upgrade later, run `orbit update --check` to see what is new, then `npm install -g @orbit-tools/cli@latest`.
+
+### Agent plugin (limited surface)
+
+To give a single agent Orbit's MCP tools and skills without installing the CLI on your `PATH`, install the plugin. For Claude Code:
 
 ```bash
-curl -sSf https://raw.githubusercontent.com/danieljhkim/orbit/main/install.sh | sh
-
-# or
-brew install danieljhkim/tap/orbit
-```
-
-### Claude Code Plugin (limited surface)
-
-```bash
-/plugin marketplace add danieljhkim/orbit
+/plugin marketplace add constellation-works/orbit
 /plugin install orbit
 ```
 
+Codex and Cursor setup is in the [install guide](https://orbit-cli.com/getting-started/install/#install-as-an-agent-plugin).
+
 **Plugin vs CLI differences** (important):
 
-- Plugin binary lives inside the Claude Code sandbox (not on `$PATH`)
-- No `orbit web serve` dashboard
-- No `orbit run ship` (workflows require the full CLI)
-- Works only with Claude Code (not Codex or Gemini CLI)
+- The dashboard (`orbit web serve`) and cross-agent workspace setup still need the CLI install above
+- The plugin launches a pinned version of the CLI rather than the one on your `PATH`
 
 Use the **CLI** for real engineering work.
 
@@ -96,10 +82,10 @@ Use the **CLI** for real engineering work.
 orbit init
 ```
 
-This creates `~/.orbit/` — the **canonical home** for:
+`orbit init` asks for a machine name and a task-ID prefix, detects your agent CLIs and links Orbit's skills into them. It creates `~/.orbit/` — the **canonical home** for:
 - All task bundles (`~/.orbit/tasks/workspaces/<id>/`)
 - Global skills
-- Semantic embedding companion + models
+- The audit and run database (`orbit.db`)
 - Cross-workspace configuration
 
 You only run this once per machine (or after deleting `~/.orbit`).
@@ -115,23 +101,24 @@ orbit workspace init --mcp
 What this does:
 - Creates `.orbit/` at the repo root (your workspace-local state)
 - Registers the Orbit MCP server with your local agent CLIs (Claude Code, Codex, Gemini)
-- Seeds default skills under `~/.orbit/skills/`
-- Builds the initial knowledge graph
+- Offers to install the headless browser kit when the repository has a web UI (`orbit config browser-kit install` does it later)
 
 **Important files created**:
 - `.orbit/config.yaml` — contains the stable `workspace_id`
-- `.orbit/resources/` — activity and job definitions (customizable)
-- `.orbit/state/audit/` — append-only audit events for this workspace
+- `.orbit/resources/` — workspace-local activity, job and policy definitions (customizable)
+- `.orbit/state/` — worktrees, logs and run state for this workspace
+
+Add `--ship-mode local` to skip pull requests. Review and commit the checkout files `workspace init` lists, including MCP client files, before the first ship.
 
 ### 3. Verify everything works
 
 ```bash
 orbit workspace show
+orbit doctor
 orbit task list
-orbit graph overview
 ```
 
-You should see your workspace registered and an empty task list.
+You should see your workspace registered, a passing health check and an empty task list. Your agent can also do all of this: ask it to "set up Orbit for this repo" and the bundled `orbit-setup` skill takes it from there.
 
 ---
 
@@ -150,8 +137,10 @@ proposed ──approve──▶ backlog ──start──▶ in-progress ──(
 - **proposed** — Task exists but has not been approved for work
 - **backlog** — Approved, ready to be picked up
 - **in-progress** — An agent or human has started execution
-- **review** — Work complete; review threads are open
-- **done** — All review threads resolved and task approved
+- **review** — Work complete; awaiting review and merge
+- **done** — Accepted and closed
+- **blocked** — Temporarily paused (waiting on a dependency or decision)
+- **someday** — Wanted but not actionable yet; agents skip it
 - **rejected** / **archived** — Terminal states
 
 ### Creating a task (two ways)
@@ -161,13 +150,14 @@ proposed ──approve──▶ backlog ──start──▶ in-progress ──(
 TASK_ID=$(orbit task add \
   --title "Add rate limiting to the auth endpoint" \
   --description "..." \
-  --acceptance-criteria "- [ ] Returns 429 on > 100 req/min per IP\n- [ ] ..." \
-  --workspace .)
+  --complexity medium \
+  --acceptance-criteria "Returns 429 on > 100 req/min per IP" \
+  --acceptance-criteria "...")
 ```
 
 **Via agent (recommended for complex work):**
 Just say to your agent:
-> "Create an Orbit task for adding rate limiting to the auth endpoint. Include clear acceptance criteria as checkboxes."
+> "Create an Orbit task for adding rate limiting to the auth endpoint. Include clear acceptance criteria."
 
 The agent will call `orbit.task.add` through MCP.
 
@@ -178,13 +168,13 @@ The agent will call `orbit.task.add` through MCP.
 orbit task list --status proposed,backlog
 
 # 2. Inspect a task in detail (this is your primary debugging tool)
-orbit task show ORB-00042
+orbit task show <ID>
 
-# 3. Approve it for work
-orbit task approve ORB-00042
+# 3. Approve it for work (proposed -> backlog)
+orbit task update <ID> --approve
 
 # 4. (Optional) Mark it started
-orbit task start ORB-00042
+orbit task update <ID> --status in-progress
 
 # 5. Launch the dashboard to watch execution live
 orbit web serve
@@ -201,7 +191,7 @@ This is the **primary workflow** for getting tasks implemented by agents.
 orbit run ship
 
 # Ship specific tasks
-orbit run ship ORB-00042 ORB-00043
+orbit run ship <ID> <ID>
 
 # Local mode (no PRs, just worktree + merge locally)
 orbit run ship --mode local
@@ -213,20 +203,21 @@ orbit run ship --mode local
 2. For each task, reserves **file locks** on its declared `context_files`
 3. If any lock conflicts with another active run → the run is rejected *before* agents start (no wasted work, no merge hell later)
 4. Each approved task gets its own **git worktree** under `.orbit/state/worktrees/`
-5. The task's assigned **Job** (usually `task_auto_pipeline`) is executed:
+5. The task's assigned **Job** (a workflow pipeline) is executed:
    - Agent is spawned (via `backend: cli` by default)
    - Agent receives the full task context via MCP tools
    - Agent edits code inside its private worktree
    - On success, the changes are collected
-6. In `--mode pr` (default): a PR is opened against the base branch with the task ID in the title/body
+6. In `--mode pr` (the default unless the workspace is set to local): a PR is opened against the base branch with the task ID in the title/body
 7. In `--mode local`: changes are merged into your current branch (use with caution)
 
 **Inspect what happened:**
 ```bash
-orbit run history -j task_auto_pipeline
+orbit run history --limit 20
 orbit run show <run-id>
 orbit run events <run-id>
 orbit run logs <run-id>
+orbit run trace <run-id>
 ```
 
 ---
@@ -237,121 +228,24 @@ orbit run logs <run-id>
 orbit web serve
 ```
 
-Opens a local web UI (default port 8080) showing:
+Opens a local web UI (default port 7878) showing:
 
 - Live task backlog with status
-- Per-agent scoreboard (duel-plan, PR throughput, review outcomes)
+- Per-crew and per-model scorecards (also `orbit agents scorecard`)
 - Real-time audit log as agents work
-- Worktree status and active locks
-- Job run history and traces
+- Active locks and run history
 
 This is the best way to monitor parallel agent fleets.
 
 ---
 
-## Knowledge Graph
-
-Orbit maintains a parsed, content-addressed graph of your codebase.
-
-```bash
-# Rebuild from scratch (slow first time on large repos)
-orbit graph build
-
-# Incremental update (normal usage)
-orbit graph update
-
-# Query examples
-orbit graph search "rate_limit"
-orbit graph show "src/auth.rs:42"
-orbit graph callers "auth::check_rate_limit"
-orbit graph implementors "RateLimiter"
-```
-
-Supported languages: Rust, Go, JavaScript/TypeScript, Python, Java (partial).
-
-The graph is what makes `orbit.graph.*` MCP tools powerful for agents — they can ask "who calls this?" instead of guessing from grep.
-
----
-
-## Semantic Search (optional but powerful)
-
-```bash
-# One-time setup (downloads ~150MB companion + model)
-orbit semantic install
-
-# Backfill existing tasks
-orbit semantic reindex
-
-# Search
-orbit semantic search "race condition in the lock scheduler"
-orbit semantic related ORB-00042
-```
-
-After install, every task write is automatically embedded in the background. Use this when you remember the *intent* of a past task but not the ID or exact title.
-
----
-
-## Architecture Decision Records (`orbit adr`)
-
-```bash
-# Create a new ADR
-orbit adr add --title "Use worktree-per-task for parallel execution"
-
-# List and inspect
-orbit adr list --status proposed
-orbit adr show ADR-0017
-
-# Accept after implementation ships (requires task ID)
-orbit adr update ADR-0017 --status accepted --task ORB-00042
-
-# Supersede an old decision
-orbit adr supersede ADR-0009 --by ADR-0023
-```
-
-ADRs live under `.orbit/adrs/` (proposed/, accepted/, superseded/) and are **not** gitignored by default — they travel with the repo.
-
----
-
-## Design Documentation (`orbit design`)
-
-Orbit enforces a strict four-file layout for every feature design:
-
-```
-docs/design/<feature>/
-├── 1_overview.md
-├── 2_design.md
-├── 3_vision.md
-├── 4_decisions.md
-├── specs/
-└── references/glossary.md
-```
-
-```bash
-# Scaffold a new feature design folder
-orbit design init my-new-feature
-
-# Check for stale docs (Last updated date vs code mtime)
-orbit design check
-```
-
-The `make check-design-docs` target in the Orbit repo itself uses this.
-
----
-
-## Project Learnings & Operational Friction
-
-**Learnings** are push-based knowledge for agents:
-
-```bash
-orbit learning add --title "..." --tag rust,performance --scope "crates/orbit-engine/**"
-orbit learning list --tag rust
-```
+## Operational Friction
 
 **Frictions** capture things that hurt when using Orbit:
 
 ```bash
 orbit friction add --title "MCP tool discovery is slow on first run" --tag mcp,performance
-orbit friction resolve FR-0003
+orbit friction resolve <friction-id>
 orbit friction stats
 ```
 
@@ -359,66 +253,58 @@ These surfaces exist so that recurring pain becomes visible data instead of Slac
 
 ---
 
-## Review Threads
-
-When an agent (or human) finishes work on a task, it opens **review threads** instead of just merging.
-
-```bash
-orbit task review-thread list ORB-00042
-orbit task review-thread reply <thread-id> --body "..."
-orbit task review-thread resolve <thread-id>
-```
-
-Only after all threads are resolved can the task be approved to `done`.
-
-This is the structured alternative to "just look at the PR diff."
-
----
-
 ## Sandboxing & Parallel Execution
 
-- On **macOS**: agent subprocesses run under `sandbox-exec` with an `FsProfile` that restricts filesystem access to the worktree only.
-- On Linux/Windows: in-process guards + the git worktree isolation still apply (no OS-level sandbox yet).
-- Network egress is policy-gated per activity.
+- Agents run in isolated git worktrees; on Linux, executors can also run under a Bubblewrap sandbox. `orbit doctor providers` shows each executor's configured sandbox and its readiness.
 - File locks (`orbit task locks`) are the real safety net for parallel `run ship` — they fail fast on overlap instead of producing merge conflicts later.
 
 ---
 
-## .orbit Directory Layout (What Lives Where)
+## Command Groups
+
+`orbit --help` groups the commands by what you do with them:
+
+| Group | Commands |
+|---|---|
+| Setup | `init`, `workspace`, `config`, `host`, `plugin`, `migrate`, `update` |
+| Work | `task`, `friction`, `search` |
+| Operate | `run`, `job`, `script`, `notice`, `tool`, `gc` |
+| Observe | `attention`, `audit`, `log`, `doctor` |
+| Analytics | `agents`, `codebase` |
+| Scheduler | `clock`, `routine`, `auto-task`, `automation` |
+| Services | `mcp`, `web` |
+| Advanced | `application`, `decision`, `evolution`, `experiment`, `lease`, `resident`, `visual` |
+
+Two commands moved with this layout: `orbit crew ladder` is now `orbit agents ladder`, and `orbit browser-kit {status,install,verify,remove}` is now `orbit config browser-kit {status,install,verify,remove}`. The old paths keep working as hidden aliases for 30 days. `orbit sweep` is hidden from help and keeps working.
+
+Run `orbit <command> --help` for any command's options.
+
+---
+
+## Where State Lives
 
 ```
-.orbit/                          # workspace-local (safe to delete → clean slate)
-├── config.yaml                  # workspace_id + config
-├── tasks/                       # symlinks → ~/.orbit/tasks/workspaces/<id>/
-├── adrs/                        # proposed/, accepted/, superseded/
-├── learnings/                   # your team's durable knowledge
-├── frictions/                   # local friction log + tags.yaml
-├── knowledge/                   # parsed graph artifacts
-├── resources/                   # activities, jobs, executors, policies (customizable)
+<repo>/.orbit/                   # workspace-local, gitignored (safe to delete → clean slate)
+├── config.yaml                  # workspace identity (workspace_id)
+├── config.toml                  # local config overrides
+├── auto_tasks/                  # auto-task definitions
+├── routines/                    # routine definitions
+├── frictions/                   # friction tag taxonomy (tags.yaml)
+├── resources/                   # workspace-local activities, executors, jobs, policies
 └── state/
-    ├── audit/                   # append-only JSONL events
+    ├── audit/
     ├── job-runs/                # per-run metadata + step traces
-    ├── worktrees/               # live git worktrees for agent runs
     ├── logs/                    # captured agent stdout/stderr
-    └── scoreboard/              # rolling counters (PRs, reviews, etc.)
+    └── worktrees/               # live git worktrees for agent runs
 
 ~/.orbit/                        # global (machine-level, survives repo moves)
-├── tasks/
-│   ├── index.sqlite             # authority for ORB-XXXXX IDs
-│   └── workspaces/<workspace-id>/<task-id>/   # canonical task bundles
+├── orbit.db                     # audit, runs, routines, frictions
+├── tasks/workspaces/<workspace-id>/<task-id>/   # canonical task bundles
 ├── skills/                      # SKILL.md files (routable via MCP)
-├── embed/                       # semantic companion binary + models
 └── config.toml                  # global settings
 ```
 
-**Gitignore recommendation**:
-```
-.orbit/*
-!.orbit/adrs/
-!.orbit/learnings/
-```
-
-Keep project memory in git; keep runtime execution state out.
+Deleting a workspace's `.orbit/` does not delete its task bundles or the audit database in `~/.orbit`. See the [scoping reference](https://orbit-cli.com/reference/scoping/#where-state-lives) for the full rules.
 
 ---
 
@@ -427,26 +313,26 @@ Keep project memory in git; keep runtime execution state out.
 ```bash
 # Daily
 orbit task list --status backlog,in-progress,review
-orbit task show ORB-00042
+orbit task show <ID>
 orbit run history --limit 20
 orbit web serve
 
-# Graph & search
-orbit graph search "function_name"
-orbit semantic search "the thing about rate limiting"
+# Search
+orbit search "the thing about rate limiting"
 
 # Audit & debugging
-orbit audit list --type tool_call --limit 50
+orbit audit list --since 1h --limit 50
 orbit run show <run-id> --json
 orbit run trace <run-id>
 
 # Maintenance
-orbit graph build
-orbit semantic reindex
+orbit doctor
 orbit skill doctor
+orbit config browser-kit status
+orbit agents ladder
 ```
 
-Full reference: `orbit <subcommand> --help` for every command.
+Full reference: `orbit <subcommand> --help` for every command, and the [CLI reference](https://orbit-cli.com/reference/cli/).
 
 ---
 
@@ -460,16 +346,10 @@ The `orbit` skill routes the request to the correct `orbit.*` tool.
 
 ---
 
-## Current Status (v0.5.x)
+## Current Status
 
-Orbit is under active development. Core functionality (tasks, ADRs, graph, audit, `run ship`, MCP, sandboxing on macOS, web dashboard) is stable enough for daily personal use by the authors.
-
-Roadmap items still evolving:
-- More language support in the knowledge graph
-- Linux/Windows OS-level sandboxing
-- `backend: http` agent loops (currently `backend: cli` is primary)
-- Groundhog distributed execution preview
+Orbit is under active development and pre-1.0: breaking changes ship in minor releases. See the [releases page](https://github.com/constellation-works/orbit/releases) for what changed and the [documentation](https://orbit-cli.com) for guides, concepts and the full CLI reference.
 
 ---
 
-*This wiki page is the recommended starting point for human users. The README in the repo is intentionally short because the real depth lives here and in the design docs under `docs/design/`.*
+*This wiki page is the recommended starting point for human users. The README in the repo is intentionally short; the full guides and reference live at [orbit-cli.com](https://orbit-cli.com).*
